@@ -510,6 +510,8 @@ test("school-project preview is disabled in production unless explicitly enabled
 test("the Express app can be imported as a Vercel serverless handler", async () => {
   const dataDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "tradeguard-vercel-handler-test-"));
   try {
+    const vercelConfig = JSON.parse(await fs.readFile(path.join(__dirname, "..", "vercel.json"), "utf8"));
+    assert.equal(vercelConfig.framework, "express");
     const probe = spawnSync(process.execPath, ["-e", "const app=require('./server'); if (typeof app !== 'function' || typeof app.handle !== 'function') process.exit(1); console.log('express-handler-ready');"], {
       cwd: path.join(__dirname, ".."),
       env: {
@@ -524,6 +526,52 @@ test("the Express app can be imported as a Vercel serverless handler", async () 
     assert.equal(probe.status, 0, `Serverless import failed: ${probe.stderr}`);
     assert.match(probe.stdout, /express-handler-ready/);
   } finally {
+    await fs.rm(dataDirectory, { recursive: true, force: true });
+  }
+});
+
+test("page routes fall back to the app while unknown API routes return JSON 404s", async () => {
+  const dataDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "tradeguard-vercel-routing-test-"));
+  const port = await availablePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const server = spawn(process.execPath, [path.join(__dirname, "..", "server.js")], {
+    env: {
+      ...process.env,
+      NODE_ENV: "test",
+      PORT: String(port),
+      TRADEGUARD_DATA_DIR: dataDirectory
+    },
+    stdio: ["ignore", "ignore", "pipe"]
+  });
+  let serverOutput = "";
+  server.stderr.on("data", (chunk) => { serverOutput += chunk.toString(); });
+
+  try {
+    let ready = false;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      if (server.exitCode !== null) throw new Error(`Server exited during startup: ${serverOutput}`);
+      try {
+        const response = await fetch(`${baseUrl}/api/bootstrap`);
+        if (response.ok) { ready = true; break; }
+      } catch {}
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(ready, `Server did not start: ${serverOutput}`);
+
+    for (const route of ["/", "/community", "/reviews", "/games", "/catalog"]) {
+      const response = await fetch(`${baseUrl}${route}`);
+      assert.equal(response.status, 200, `${route} should serve the app`);
+      assert.match(response.headers.get("content-type") || "", /text\/html/);
+    }
+    const unknownApi = await fetch(`${baseUrl}/api/route-that-does-not-exist`);
+    assert.equal(unknownApi.status, 404);
+    assert.match(unknownApi.headers.get("content-type") || "", /application\/json/);
+    assert.deepEqual(await unknownApi.json(), { error: "API endpoint not found." });
+  } finally {
+    if (server.exitCode === null) {
+      server.kill();
+      await once(server, "exit");
+    }
     await fs.rm(dataDirectory, { recursive: true, force: true });
   }
 });

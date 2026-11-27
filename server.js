@@ -1620,6 +1620,9 @@ app.use("/api", (error, req, res, next) => {
   if (res.headersSent) return next(error);
   res.status(500).json({ error: "Something went wrong. Please try again." });
 });
+app.use("/api", (req, res) => {
+  res.status(404).json({ error: "API endpoint not found." });
+});
 app.get("*", (req, res, next) => {
   if (req.path.startsWith("/api/")) return next();
   res.sendFile(path.join(__dirname, "public", "index.html"));
