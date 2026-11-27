@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420" viewBox="0 0 640 420">
+  <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#211a4c"/><stop offset="1" stop-color="#7248c7"/></linearGradient><radialGradient id="glow"><stop stop-color="#b9e8ff" stop-opacity=".2"/><stop offset="1" stop-color="#b9e8ff" stop-opacity="0"/></radialGradient></defs>
+  <rect width="640" height="420" fill="#080d18"/><rect width="640" height="420" fill="url(#g)" opacity=".75"/>
+  <circle cx="500" cy="92" r="230" fill="url(#glow)"/><path d="M0 316 184 184l112 91 127-156 217 201v100H0Z" fill="#050914" fill-opacity=".55"/>
+  <path d="M0 45h640M0 375h640" stroke="#d3edff" stroke-opacity=".14"/>
+  <text x="42" y="302" fill="#fff" font-family="Arial,sans-serif" font-size="34" font-weight="700">Roblox</text>
+  </svg>

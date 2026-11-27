@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#080B12">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="TRADEGUARD">
+    <meta name="description" content="TradeGuard connects gamers with trusted middlemen and a community marketplace for safer gaming trade coordination.">
+    <title>TradeGuard — Secure Gaming Trades</title>
+    <link rel="icon" href="/favicon.ico" sizes="any">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/styles.css">
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <div class="ambient ambient-one"></div>
+    <div class="ambient ambient-two"></div>
+    <header class="topbar">
+      <a class="brand" href="#home" aria-label="TradeGuard home">
+        <span class="brand-mark"><img src="/favicon.svg" alt=""></span>
+        <span>TRADE<span class="brand-accent">GUARD</span><small>SECURE GAMING TRADES</small></span>
+      </a>
+      <nav class="primary-nav" id="primary-nav"></nav>
+      <div class="top-actions" id="top-actions"></div>
+      <button class="mobile-menu-toggle icon-button" id="mobile-menu-toggle" aria-label="Toggle navigation"><span></span><span></span></button>
+    </header>
+    <main id="app" class="page-shell" tabindex="-1">
+      <div class="loading-state"><span class="spinner"></span><span>Securing your session…</span></div>
+    </main>
+    <footer class="site-footer">
+      <a class="brand footer-brand" href="#home"><span class="brand-mark"><img src="/favicon.svg" alt=""></span><span>TRADE<span class="brand-accent">GUARD</span></span></a>
+      <p id="site-footer-copy">Built for better trades. Browse community listings and coordinate with trusted middlemen.</p>
+      <div class="footer-links"><a href="#reviews">Reviews</a><a href="#about">About</a><a href="#contact">Contact</a><a href="#terms">Terms</a><a href="#privacy">Privacy</a></div>
+      <span class="copyright">© 2026 TradeGuard</span>
+    </footer>
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <div id="modal-root"></div>
+  </body>
+</html>
