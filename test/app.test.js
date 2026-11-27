@@ -118,7 +118,7 @@ test("TradeGuard supports organic listings, seller inquiries and verified middle
   demoDatabase.close();
   const frontendSource = await fs.readFile(path.join(__dirname, "..", "public", "app.js"), "utf8");
   assert.doesNotMatch(frontendSource, /DEMO SAMPLE|SAMPLE LISTING PREVIEW|DEMO PREVIEW DATA|\/demo\/(listings|reviews|sellers)/i);
-  assert.match(frontendSource, /async function marketplacePage\(\)\s*\{\s*appRoot\.replaceChildren\(\);\s*\}/);
+  assert.match(frontendSource, /async function marketplacePage\(\)\s*\{\s*await schoolPreviewPage\(\);\s*\}/);
   assert.match(frontendSource, /Simulated Marketplace Reviews/);
   assert.match(frontendSource, /not genuine customer reviews or verified transactions/);
   assert.doesNotMatch(frontendSource, /SIMULATED\s*·\s*NOT VERIFIED/);
@@ -478,6 +478,7 @@ test("school-project preview is disabled in production unless explicitly enabled
       PORT: String(port),
       TRADEGUARD_DATA_DIR: dataDirectory,
       TRADEGUARD_SCHOOL_PREVIEW: "0",
+      VERCEL: "0",
       SESSION_SECRET: "production-test-session-secret-with-more-than-32-characters"
     },
     stdio: ["ignore", "ignore", "pipe"]
@@ -526,6 +527,59 @@ test("the Express app can be imported as a Vercel serverless handler", async () 
     assert.equal(probe.status, 0, `Serverless import failed: ${probe.stderr}`);
     assert.match(probe.stdout, /express-handler-ready/);
   } finally {
+    await fs.rm(dataDirectory, { recursive: true, force: true });
+  }
+});
+
+test("Vercel enables and seeds the simulated catalog without mixing it into genuine records", async () => {
+  const dataDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "tradeguard-vercel-preview-test-"));
+  const port = await availablePort();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const server = spawn(process.execPath, [path.join(__dirname, "..", "server.js")], {
+    env: {
+      ...process.env,
+      NODE_ENV: "production",
+      VERCEL: "1",
+      PORT: String(port),
+      TRADEGUARD_DATA_DIR: dataDirectory,
+      TRADEGUARD_SCHOOL_PREVIEW: "",
+      SESSION_SECRET: "vercel-preview-test-session-secret-with-more-than-32-characters"
+    },
+    stdio: ["ignore", "ignore", "pipe"]
+  });
+  let serverOutput = "";
+  server.stderr.on("data", (chunk) => { serverOutput += chunk.toString(); });
+
+  try {
+    let ready = false;
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      if (server.exitCode !== null) throw new Error(`Server exited during startup: ${serverOutput}`);
+      try {
+        const response = await fetch(`${baseUrl}/api/bootstrap`);
+        if (response.ok) { ready = true; break; }
+      } catch {}
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.ok(ready, `Server did not start: ${serverOutput}`);
+    const bootstrap = await (await fetch(`${baseUrl}/api/bootstrap`)).json();
+    assert.equal(bootstrap.schoolPreviewEnabled, true);
+
+    const preview = await (await fetch(`${baseUrl}/api/school-preview`)).json();
+    assert.equal(preview.listingCount, 500);
+    assert.equal(preview.reviewCount, 300);
+    assert.equal(preview.memberCount, 7542);
+    assert.equal(preview.featuredListings.length, 6);
+    assert.ok(preview.reviews.every((review) => review.simulated === 1 && review.verified_transaction === 0));
+
+    const genuineListings = await (await fetch(`${baseUrl}/api/listings`)).json();
+    const genuineReviews = await (await fetch(`${baseUrl}/api/reviews`)).json();
+    assert.equal(genuineListings.total, 0);
+    assert.equal(genuineReviews.total, 0);
+  } finally {
+    if (server.exitCode === null) {
+      server.kill();
+      await once(server, "exit");
+    }
     await fs.rm(dataDirectory, { recursive: true, force: true });
   }
 });

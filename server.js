@@ -7,18 +7,51 @@ const session = require("express-session");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 const bcrypt = require("bcryptjs");
+const { seedDemoContent } = require("./scripts/seed-demo-content");
 
 const app = express();
 app.set("trust proxy", 1);
 const port = Number(process.env.PORT) || 3000;
-const schoolPreviewEnabled = process.env.NODE_ENV !== "production" || process.env.TRADEGUARD_SCHOOL_PREVIEW === "1";
+const isVercel = process.env.VERCEL === "1";
+const schoolPreviewEnabled = process.env.NODE_ENV !== "production" ||
+  process.env.TRADEGUARD_SCHOOL_PREVIEW === "1" ||
+  (isVercel && process.env.TRADEGUARD_SCHOOL_PREVIEW !== "0");
 if (process.env.NODE_ENV === "production" && (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32)) {
   throw new Error("A SESSION_SECRET of at least 32 characters must be set in production.");
 }
-const defaultDataDirectory = process.env.VERCEL ? path.join("/tmp", "tradeguard-data") : path.join(__dirname, "data");
+const defaultDataDirectory = isVercel ? path.join("/tmp", "tradeguard-data") : path.join(__dirname, "data");
 const dataDirectory = path.resolve(process.env.TRADEGUARD_DATA_DIR || defaultDataDirectory);
 fs.mkdirSync(dataDirectory, { recursive: true });
-const db = new DatabaseSync(path.join(dataDirectory, "tradeguard.sqlite"));
+const databasePath = path.join(dataDirectory, "tradeguard.sqlite");
+if (isVercel && schoolPreviewEnabled) {
+  let hasCompletePreviewData = false;
+  if (fs.existsSync(databasePath)) {
+    const seedCheck = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      const tables = seedCheck.prepare(`SELECT COUNT(*) count FROM sqlite_master
+        WHERE type='table' AND name IN ('demo_sellers','demo_listings','demo_reviews','demo_members')`).get().count;
+      if (tables === 4) {
+        const counts = seedCheck.prepare(`SELECT
+          (SELECT COUNT(*) FROM demo_sellers WHERE sample_label='DEMO') sellers,
+          (SELECT COUNT(*) FROM demo_listings WHERE sample_label='DEMO') listings,
+          (SELECT COUNT(*) FROM demo_reviews WHERE sample_label='DEMO') reviews,
+          (SELECT COUNT(*) FROM demo_members WHERE sample_label='DEMO') members`).get();
+        hasCompletePreviewData = counts.sellers >= 50 && counts.listings >= 500 &&
+          counts.reviews >= 300 && counts.members >= 7542;
+      }
+    } finally {
+      seedCheck.close();
+    }
+  }
+  if (!hasCompletePreviewData) {
+    seedDemoContent({
+      dataDirectory,
+      publicDirectory: path.join(__dirname, "public"),
+      generateAssets: false
+    });
+  }
+}
+const db = new DatabaseSync(databasePath);
 db.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;");
 
 db.exec(`

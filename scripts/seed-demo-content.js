@@ -3,9 +3,8 @@ const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
 
 const root = path.join(__dirname, "..");
-const dataDirectory = path.resolve(process.env.TRADEGUARD_DATA_DIR || path.join(root, "data"));
-const publicDirectory = path.resolve(process.env.TRADEGUARD_PUBLIC_DIR || path.join(root, "public"));
-const databasePath = path.join(dataDirectory, "tradeguard.sqlite");
+const defaultDataDirectory = path.resolve(process.env.TRADEGUARD_DATA_DIR || path.join(root, "data"));
+const defaultPublicDirectory = path.resolve(process.env.TRADEGUARD_PUBLIC_DIR || path.join(root, "public"));
 const games = [
   "Valorant", "Roblox", "Mobile Legends", "Fortnite", "Steam", "League of Legends",
   "Genshin Impact", "Counter-Strike 2", "Dota 2", "PUBG", "Minecraft", "Other Games"
@@ -228,7 +227,7 @@ function listingSvg(game, index) {
   <text x="42" y="302" fill="#fff" font-family="Arial,sans-serif" font-size="34" font-weight="700">${xml(game)}</text>
   </svg>`;
 }
-function ensureAssets() {
+function ensureAssets(publicDirectory) {
   const listingDirectory = path.join(publicDirectory, "demo-assets", "listings");
   const avatarDirectory = path.join(publicDirectory, "demo-assets", "avatars");
   fs.mkdirSync(listingDirectory, { recursive: true });
@@ -247,122 +246,135 @@ function ensureAssets() {
   }
 }
 
-fs.mkdirSync(dataDirectory, { recursive: true });
-ensureAssets();
-const db = new DatabaseSync(databasePath);
-db.exec("PRAGMA foreign_keys=ON");
-db.exec(fs.readFileSync(path.join(root, "db", "demo-content-schema.sql"), "utf8"));
-const reviewColumns = new Set(db.prepare("PRAGMA table_info(demo_reviews)").all().map(({ name }) => name));
-if (!reviewColumns.has("transaction_reference")) {
-  db.exec("ALTER TABLE demo_reviews ADD COLUMN transaction_reference TEXT NOT NULL DEFAULT ''");
-}
-const insertSeller = db.prepare(`INSERT OR IGNORE INTO demo_sellers
-  (slug,username,display_name,avatar,bio,game_specialization,created_at,sample_label)
-  VALUES(?,?,?,?,?,?,?,'DEMO')
-  ON CONFLICT(slug) DO UPDATE SET username=excluded.username,display_name=excluded.display_name,
-    avatar=excluded.avatar,bio=excluded.bio,game_specialization=excluded.game_specialization`);
-const insertListing = db.prepare(`INSERT OR IGNORE INTO demo_listings
-  (public_id,seller_id,title,game,description,price_php,image,status,created_at,sample_label)
-  VALUES(?,?,?,?,?,?,?,'active',?,'DEMO')
-  ON CONFLICT(public_id) DO UPDATE SET title=excluded.title,
-    description=excluded.description,price_php=excluded.price_php`);
-const insertReview = db.prepare(`INSERT OR IGNORE INTO demo_reviews
-  (public_id,reviewer_username,reviewer_display_name,reviewer_avatar,seller_id,game,rating,body,created_at,transaction_reference,sample_label)
-  VALUES(?,?,?,?,?,?,?,?,?,?,'DEMO')
-  ON CONFLICT(public_id) DO UPDATE SET reviewer_username=excluded.reviewer_username,
-    reviewer_display_name=excluded.reviewer_display_name,reviewer_avatar=excluded.reviewer_avatar,
-    rating=excluded.rating,body=excluded.body,transaction_reference=excluded.transaction_reference`);
-const insertMember = db.prepare(`INSERT OR IGNORE INTO demo_members
-  (public_id,username,display_name,avatar,status,created_at,sample_label)
-  VALUES(?,?,?,?,'active',?,'DEMO')
-  ON CONFLICT(public_id) DO UPDATE SET username=excluded.username,display_name=excluded.display_name,
-    avatar=excluded.avatar,status=excluded.status,created_at=excluded.created_at`);
+function seedDemoContent({
+  dataDirectory = defaultDataDirectory,
+  publicDirectory = defaultPublicDirectory,
+  generateAssets = process.env.TRADEGUARD_SKIP_ASSET_GENERATION !== "1"
+} = {}) {
+  const resolvedDataDirectory = path.resolve(dataDirectory);
+  const databasePath = path.join(resolvedDataDirectory, "tradeguard.sqlite");
+  fs.mkdirSync(resolvedDataDirectory, { recursive: true });
+  if (generateAssets) ensureAssets(publicDirectory);
+  const db = new DatabaseSync(databasePath);
+  db.exec("PRAGMA foreign_keys=ON");
+  db.exec(fs.readFileSync(path.join(root, "db", "demo-content-schema.sql"), "utf8"));
+  const reviewColumns = new Set(db.prepare("PRAGMA table_info(demo_reviews)").all().map(({ name }) => name));
+  if (!reviewColumns.has("transaction_reference")) {
+    db.exec("ALTER TABLE demo_reviews ADD COLUMN transaction_reference TEXT NOT NULL DEFAULT ''");
+  }
+  const insertSeller = db.prepare(`INSERT OR IGNORE INTO demo_sellers
+    (slug,username,display_name,avatar,bio,game_specialization,created_at,sample_label)
+    VALUES(?,?,?,?,?,?,?,'DEMO')
+    ON CONFLICT(slug) DO UPDATE SET username=excluded.username,display_name=excluded.display_name,
+      avatar=excluded.avatar,bio=excluded.bio,game_specialization=excluded.game_specialization`);
+  const insertListing = db.prepare(`INSERT OR IGNORE INTO demo_listings
+    (public_id,seller_id,title,game,description,price_php,image,status,created_at,sample_label)
+    VALUES(?,?,?,?,?,?,?,'active',?,'DEMO')
+    ON CONFLICT(public_id) DO UPDATE SET title=excluded.title,
+      description=excluded.description,price_php=excluded.price_php`);
+  const insertReview = db.prepare(`INSERT OR IGNORE INTO demo_reviews
+    (public_id,reviewer_username,reviewer_display_name,reviewer_avatar,seller_id,game,rating,body,created_at,transaction_reference,sample_label)
+    VALUES(?,?,?,?,?,?,?,?,?,?,'DEMO')
+    ON CONFLICT(public_id) DO UPDATE SET reviewer_username=excluded.reviewer_username,
+      reviewer_display_name=excluded.reviewer_display_name,reviewer_avatar=excluded.reviewer_avatar,
+      rating=excluded.rating,body=excluded.body,transaction_reference=excluded.transaction_reference`);
+  const insertMember = db.prepare(`INSERT OR IGNORE INTO demo_members
+    (public_id,username,display_name,avatar,status,created_at,sample_label)
+    VALUES(?,?,?,?,'active',?,'DEMO')
+    ON CONFLICT(public_id) DO UPDATE SET username=excluded.username,display_name=excluded.display_name,
+      avatar=excluded.avatar,status=excluded.status,created_at=excluded.created_at`);
 
-try {
-  db.exec("BEGIN IMMEDIATE");
-  for (let index = 1; index <= 50; index += 1) {
-    const game = games[(index - 1) % games.length];
-    const identity = sellerIdentity(index);
-    insertSeller.run(
-      `seller-${String(index).padStart(2, "0")}`,
-      identity.username,
-      identity.displayName,
-      `/demo-assets/avatars/seller-${String(index).padStart(2, "0")}.svg`,
-      `${sellerBios[(index - 1) % sellerBios.length]} Specialization: ${game}.`,
-      game,
-      timestampDaysAgo(100 + index * 19)
-    );
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    for (let index = 1; index <= 50; index += 1) {
+      const game = games[(index - 1) % games.length];
+      const identity = sellerIdentity(index);
+      insertSeller.run(
+        `seller-${String(index).padStart(2, "0")}`,
+        identity.username,
+        identity.displayName,
+        `/demo-assets/avatars/seller-${String(index).padStart(2, "0")}.svg`,
+        `${sellerBios[(index - 1) % sellerBios.length]} Specialization: ${game}.`,
+        game,
+        timestampDaysAgo(100 + index * 19)
+      );
+    }
+
+    const sellerRows = db.prepare("SELECT id,slug FROM demo_sellers ORDER BY slug").all();
+    const sellerBySlug = new Map(sellerRows.map((seller) => [seller.slug, seller]));
+    for (let index = 1; index <= 500; index += 1) {
+      const gameIndex = (index - 1) % games.length;
+      const game = games[gameIndex];
+      const sellerNumber = ((index - 1) % 50) + 1;
+      const seller = sellerBySlug.get(`seller-${String(sellerNumber).padStart(2, "0")}`);
+      const title = `${game} ${listingQualifiers[(index - 1) % listingQualifiers.length]} ${listingTypes[Math.floor((index - 1) / listingQualifiers.length) % listingTypes.length]} · ${String(index).padStart(3, "0")}`;
+      const description = `${listingHighlights[(index - 1) % listingHighlights.length]}. ${listingNotes[(index * 3 - 1) % listingNotes.length]}. ${listingDetails[(index * 5 - 1) % listingDetails.length]}. ${listingDisclosures[(index * 7 - 1) % listingDisclosures.length]}`;
+      const pricePhp = 850 + ((index * 739) % 35900);
+      insertListing.run(
+        `DEMO-LISTING-${String(index).padStart(6, "0")}`,
+        seller.id,
+        title,
+        game,
+        description,
+        pricePhp,
+        `/demo-assets/listings/${slug(game)}.svg`,
+        timestampDaysAgo(index % 360)
+      );
+    }
+
+    for (let index = 1; index <= 300; index += 1) {
+      const sellerNumber = ((index * 7 - 1) % 50) + 1;
+      const game = games[(index * 5 - 1) % games.length];
+      const seller = sellerBySlug.get(`seller-${String(sellerNumber).padStart(2, "0")}`);
+      const identity = reviewerIdentity(index);
+      const rating = ((index - 1) % 5) + 1;
+      const tone = reviewTone[rating];
+      const body = `${tone[Math.floor((index - 1) / 5) % tone.length]}; ${reviewDetails[(index * 7 - 1) % reviewDetails.length]}, while ${reviewObservations[(index * 11 - 1) % reviewObservations.length]}. ${reviewClosers[rating][Math.floor((index - 1) / 5) % reviewClosers[rating].length]}`;
+      insertReview.run(
+        `DEMO-REVIEW-${String(index).padStart(6, "0")}`,
+        identity.username,
+        identity.displayName,
+        `/demo-assets/avatars/reviewer-${String(index).padStart(3, "0")}.svg`,
+        seller.id,
+        game,
+        rating,
+        body,
+        timestampDaysAgo(index % 300),
+        `SIM-TXN-${String(index).padStart(6, "0")}`
+      );
+    }
+    for (let index = 1; index <= 7542; index += 1) {
+      const identity = memberIdentity(index);
+      const avatarIndex = ((index * 73 + 19) % 300) + 1;
+      insertMember.run(
+        `DEMO-MEMBER-${String(index).padStart(6, "0")}`,
+        identity.username,
+        identity.displayName,
+        `/demo-assets/avatars/reviewer-${String(avatarIndex).padStart(3, "0")}.svg`,
+        timestampDaysAgo((index * 37) % 3650)
+      );
+    }
+    db.exec(`UPDATE demo_reviews SET transaction_reference='SIM-TXN-LEGACY-'||printf('%06d',id)
+      WHERE transaction_reference=''`);
+    db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_demo_reviews_transaction_reference ON demo_reviews(transaction_reference)");
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    db.close();
+    throw error;
   }
 
-  const sellerRows = db.prepare("SELECT id,slug FROM demo_sellers ORDER BY slug").all();
-  const sellerBySlug = new Map(sellerRows.map((seller) => [seller.slug, seller]));
-  for (let index = 1; index <= 500; index += 1) {
-    const gameIndex = (index - 1) % games.length;
-    const game = games[gameIndex];
-    const sellerNumber = ((index - 1) % 50) + 1;
-    const seller = sellerBySlug.get(`seller-${String(sellerNumber).padStart(2, "0")}`);
-    const title = `${game} ${listingQualifiers[(index - 1) % listingQualifiers.length]} ${listingTypes[Math.floor((index - 1) / listingQualifiers.length) % listingTypes.length]} · ${String(index).padStart(3, "0")}`;
-    const description = `${listingHighlights[(index - 1) % listingHighlights.length]}. ${listingNotes[(index * 3 - 1) % listingNotes.length]}. ${listingDetails[(index * 5 - 1) % listingDetails.length]}. ${listingDisclosures[(index * 7 - 1) % listingDisclosures.length]}`;
-    const pricePhp = 850 + ((index * 739) % 35900);
-    insertListing.run(
-      `DEMO-LISTING-${String(index).padStart(6, "0")}`,
-      seller.id,
-      title,
-      game,
-      description,
-      pricePhp,
-      `/demo-assets/listings/${slug(game)}.svg`,
-      timestampDaysAgo(index % 360)
-    );
-  }
-
-  for (let index = 1; index <= 300; index += 1) {
-    const sellerNumber = ((index * 7 - 1) % 50) + 1;
-    const game = games[(index * 5 - 1) % games.length];
-    const seller = sellerBySlug.get(`seller-${String(sellerNumber).padStart(2, "0")}`);
-    const identity = reviewerIdentity(index);
-    const rating = ((index - 1) % 5) + 1;
-    const tone = reviewTone[rating];
-    const body = `${tone[Math.floor((index - 1) / 5) % tone.length]}; ${reviewDetails[(index * 7 - 1) % reviewDetails.length]}, while ${reviewObservations[(index * 11 - 1) % reviewObservations.length]}. ${reviewClosers[rating][Math.floor((index - 1) / 5) % reviewClosers[rating].length]}`;
-    insertReview.run(
-      `DEMO-REVIEW-${String(index).padStart(6, "0")}`,
-      identity.username,
-      identity.displayName,
-      `/demo-assets/avatars/reviewer-${String(index).padStart(3, "0")}.svg`,
-      seller.id,
-      game,
-      rating,
-      body,
-      timestampDaysAgo(index % 300),
-      `SIM-TXN-${String(index).padStart(6, "0")}`
-    );
-  }
-  for (let index = 1; index <= 7542; index += 1) {
-    const identity = memberIdentity(index);
-    const avatarIndex = ((index * 73 + 19) % 300) + 1;
-    insertMember.run(
-      `DEMO-MEMBER-${String(index).padStart(6, "0")}`,
-      identity.username,
-      identity.displayName,
-      `/demo-assets/avatars/reviewer-${String(avatarIndex).padStart(3, "0")}.svg`,
-      timestampDaysAgo((index * 37) % 3650)
-    );
-  }
-  db.exec(`UPDATE demo_reviews SET transaction_reference='SIM-TXN-LEGACY-'||printf('%06d',id)
-    WHERE transaction_reference=''`);
-  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_demo_reviews_transaction_reference ON demo_reviews(transaction_reference)");
-  db.exec("COMMIT");
-} catch (error) {
-  db.exec("ROLLBACK");
+  const counts = {
+    sellers: db.prepare("SELECT COUNT(*) count FROM demo_sellers WHERE sample_label='DEMO'").get().count,
+    listings: db.prepare("SELECT COUNT(*) count FROM demo_listings WHERE sample_label='DEMO'").get().count,
+    reviews: db.prepare("SELECT COUNT(*) count FROM demo_reviews WHERE sample_label='DEMO'").get().count,
+    members: db.prepare("SELECT COUNT(*) count FROM demo_members WHERE sample_label='DEMO'").get().count
+  };
   db.close();
-  throw error;
+  console.log(`DEMO content ready: ${counts.sellers} sellers, ${counts.listings} listings, ${counts.reviews} reviews, ${counts.members} members.`);
+  return counts;
 }
 
-const counts = {
-  sellers: db.prepare("SELECT COUNT(*) count FROM demo_sellers WHERE sample_label='DEMO'").get().count,
-  listings: db.prepare("SELECT COUNT(*) count FROM demo_listings WHERE sample_label='DEMO'").get().count,
-  reviews: db.prepare("SELECT COUNT(*) count FROM demo_reviews WHERE sample_label='DEMO'").get().count,
-  members: db.prepare("SELECT COUNT(*) count FROM demo_members WHERE sample_label='DEMO'").get().count
-};
-db.close();
-console.log(`DEMO content ready: ${counts.sellers} sellers, ${counts.listings} listings, ${counts.reviews} reviews, ${counts.members} members.`);
+if (require.main === module) seedDemoContent();
+
+module.exports = { seedDemoContent };

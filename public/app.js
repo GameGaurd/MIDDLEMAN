@@ -70,7 +70,7 @@ function updateHeader() {
   document.title = `${pageTitles[current] || state.platformName} — ${state.platformName}`;
   const footerCopy = document.getElementById("site-footer-copy");
   if (footerCopy) {
-    const isSchoolMarketplace = current === "school-preview";
+    const isSchoolMarketplace = current === "school-preview" || (current === "marketplace" && state.schoolPreviewEnabled);
     footerCopy.textContent = isSchoolMarketplace
       ? "Academic project: Some marketplace content is simulated."
       : "Built for better trades. Browse community listings and coordinate with trusted middlemen.";
@@ -167,7 +167,7 @@ async function loadHome() {
   } catch (error) { if (recentTarget) recentTarget.innerHTML = emptyState("Recent listings unavailable", error.message); }
 }
 async function marketplacePage() {
-  appRoot.replaceChildren();
+  await schoolPreviewPage();
 }
 async function listingPage(id) {
   const data = await api(`/listings/${encodeURIComponent(id)}`);
