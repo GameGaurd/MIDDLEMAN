@@ -32,8 +32,8 @@ class ApiClient {
       headers,
       body: body === undefined ? undefined : JSON.stringify(body)
     });
-    const cookie = response.headers.get("set-cookie");
-    if (cookie) this.cookie = cookie.split(";")[0];
+    const cookies = response.headers.getSetCookie?.() || [response.headers.get("set-cookie")].filter(Boolean);
+    if (cookies.length) this.cookie = cookies.map((cookie) => cookie.split(";")[0]).join("; ");
     return { status: response.status, data: await response.json() };
   }
   async register(email, username, displayName = username) {
@@ -519,7 +519,8 @@ test("the Express app can be imported as a Vercel serverless handler", async () 
         ...process.env,
         NODE_ENV: "test",
         VERCEL: "1",
-        TRADEGUARD_DATA_DIR: dataDirectory
+        TRADEGUARD_DATA_DIR: dataDirectory,
+        SESSION_SECRET: "vercel-handler-test-session-secret-with-more-than-32-characters"
       },
       encoding: "utf8",
       timeout: 5000
@@ -581,6 +582,91 @@ test("Vercel enables and seeds the simulated catalog without mixing it into genu
       await once(server, "exit");
     }
     await fs.rm(dataDirectory, { recursive: true, force: true });
+  }
+});
+
+test("Vercel login cookies work across independent function instances", async () => {
+  const dataDirectories = await Promise.all([
+    fs.mkdtemp(path.join(os.tmpdir(), "tradeguard-vercel-session-a-")),
+    fs.mkdtemp(path.join(os.tmpdir(), "tradeguard-vercel-session-b-"))
+  ]);
+  const ports = await Promise.all([availablePort(), availablePort()]);
+  const baseUrls = ports.map((port) => `http://127.0.0.1:${port}`);
+  const servers = dataDirectories.map((dataDirectory, index) => spawn(process.execPath, [
+    path.join(__dirname, "..", "server.js")
+  ], {
+    env: {
+      ...process.env,
+      NODE_ENV: "production",
+      VERCEL: "1",
+      PORT: String(ports[index]),
+      TRADEGUARD_DATA_DIR: dataDirectory,
+      SESSION_SECRET: "vercel-multi-instance-session-secret-with-more-than-32-characters",
+      ADMIN_EMAIL: "admin@example.test",
+      ADMIN_USERNAME: "multiinstanceadmin",
+      ADMIN_DISPLAY_NAME: "Multi Instance Admin",
+      ADMIN_PASSWORD: "multi-instance-admin-password-123"
+    },
+    stdio: ["ignore", "ignore", "pipe"]
+  }));
+  const serverOutputs = servers.map(() => "");
+  servers.forEach((server, index) => server.stderr.on("data", (chunk) => {
+    serverOutputs[index] += chunk.toString();
+  }));
+
+  try {
+    for (let index = 0; index < servers.length; index += 1) {
+      let ready = false;
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        if (servers[index].exitCode !== null) {
+          throw new Error(`Server ${index} exited during startup: ${serverOutputs[index]}`);
+        }
+        try {
+          const response = await fetch(`${baseUrls[index]}/api/bootstrap`);
+          if (response.ok) { ready = true; break; }
+        } catch {}
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      assert.ok(ready, `Server ${index} did not start: ${serverOutputs[index]}`);
+    }
+
+    const bootstrapResponse = await fetch(`${baseUrls[0]}/api/bootstrap`, {
+      headers: { "x-forwarded-proto": "https" }
+    });
+    const bootstrapCookies = bootstrapResponse.headers.getSetCookie().map((cookie) => cookie.split(";")[0]).join("; ");
+    const bootstrap = await bootstrapResponse.json();
+    const resumedBootstrap = await fetch(`${baseUrls[0]}/api/bootstrap`, {
+      headers: { cookie: bootstrapCookies, "x-forwarded-proto": "https" }
+    });
+    const resumedBootstrapData = await resumedBootstrap.json();
+    assert.equal(resumedBootstrapData.csrfToken, bootstrap.csrfToken, bootstrapCookies);
+    const loginResponse = await fetch(`${baseUrls[0]}/api/auth/login`, {
+      method: "POST",
+      headers: {
+        cookie: bootstrapCookies,
+        "content-type": "application/json",
+        "x-csrf-token": bootstrap.csrfToken,
+        "x-forwarded-proto": "https"
+      },
+      body: JSON.stringify({ email: "admin@example.test", password: "multi-instance-admin-password-123" })
+    });
+    const loginBody = await loginResponse.text();
+    assert.equal(loginResponse.status, 200, loginBody);
+    const loginCookies = loginResponse.headers.getSetCookie().map((cookie) => cookie.split(";")[0]).join("; ");
+    const adminOverview = await fetch(`${baseUrls[1]}/api/admin/overview`, {
+      headers: { cookie: loginCookies, "x-forwarded-proto": "https" }
+    });
+    const adminOverviewBody = await adminOverview.text();
+    assert.equal(adminOverview.status, 200, adminOverviewBody);
+  } finally {
+    for (const server of servers) {
+      if (server.exitCode === null) {
+        server.kill();
+        await once(server, "exit");
+      }
+    }
+    await Promise.all(dataDirectories.map((dataDirectory) =>
+      fs.rm(dataDirectory, { recursive: true, force: true })));
   }
 });
 

@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const { DatabaseSync } = require("node:sqlite");
 const express = require("express");
 const session = require("express-session");
+const cookieSession = require("cookie-session");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 const bcrypt = require("bcryptjs");
@@ -16,8 +17,9 @@ const isVercel = process.env.VERCEL === "1";
 const schoolPreviewEnabled = process.env.NODE_ENV !== "production" ||
   process.env.TRADEGUARD_SCHOOL_PREVIEW === "1" ||
   (isVercel && process.env.TRADEGUARD_SCHOOL_PREVIEW !== "0");
-if (process.env.NODE_ENV === "production" && (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32)) {
-  throw new Error("A SESSION_SECRET of at least 32 characters must be set in production.");
+if ((process.env.NODE_ENV === "production" || isVercel) &&
+  (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32)) {
+  throw new Error("A SESSION_SECRET of at least 32 characters must be set in production and on Vercel.");
 }
 const defaultDataDirectory = isVercel ? path.join("/tmp", "tradeguard-data") : path.join(__dirname, "data");
 const dataDirectory = path.resolve(process.env.TRADEGUARD_DATA_DIR || defaultDataDirectory);
@@ -312,14 +314,25 @@ class SQLiteSessionStore extends session.Store {
 app.disable("x-powered-by");
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.json({ limit: "250kb" }));
-app.use(session({
-  name: "tradeguard.sid",
-  secret: process.env.SESSION_SECRET || crypto.randomBytes(48).toString("hex"),
-  store: new SQLiteSessionStore(),
-  resave: false,
-  saveUninitialized: false,
-  cookie: { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 86400000 }
-}));
+if (isVercel) {
+  app.use(cookieSession({
+    name: "tradeguard.sid",
+    keys: [process.env.SESSION_SECRET],
+    maxAge: 86400000,
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production"
+  }));
+} else {
+  app.use(session({
+    name: "tradeguard.sid",
+    secret: process.env.SESSION_SECRET || crypto.randomBytes(48).toString("hex"),
+    store: new SQLiteSessionStore(),
+    resave: false,
+    saveUninitialized: false,
+    cookie: { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 86400000 }
+  }));
+}
 app.use(express.static(path.join(__dirname, "public")));
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHeaders: true, legacyHeaders: false });
 const supportLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 8, standardHeaders: true, legacyHeaders: false });
@@ -371,7 +384,7 @@ function requireAuth(req, res, next) {
   if (!req.session.userId) return res.status(401).json({ error: "Please sign in to continue." });
   const user = one("SELECT * FROM users WHERE id = ?", req.session.userId);
   if (!user || user.is_demo || user.status !== "active") {
-    req.session.destroy(() => {});
+    destroySession(req, () => {});
     return res.status(403).json({ error: "This account is unavailable." });
   }
   req.user = user;
@@ -393,6 +406,29 @@ function csrf(req, res, next) {
   const token = req.get("x-csrf-token");
   if (!req.session.csrfToken || token !== req.session.csrfToken) return res.status(403).json({ error: "Your session expired. Refresh and try again." });
   next();
+}
+function establishSession(req, userId, callback) {
+  const csrfToken = crypto.randomBytes(24).toString("hex");
+  if (isVercel) {
+    req.session = null;
+    req.session = { userId, csrfToken };
+    callback(null, csrfToken);
+    return;
+  }
+  req.session.regenerate((error) => {
+    if (error) return callback(error);
+    req.session.userId = userId;
+    req.session.csrfToken = csrfToken;
+    callback(null, csrfToken);
+  });
+}
+function destroySession(req, callback) {
+  if (isVercel) {
+    req.session = null;
+    callback(null);
+    return;
+  }
+  req.session.destroy(callback);
 }
 app.use("/api", (req, res, next) => {
   if (!req.session.csrfToken) req.session.csrfToken = crypto.randomBytes(24).toString("hex");
@@ -484,12 +520,10 @@ app.post("/api/auth/register", authLimiter, (req, res) => {
   try {
     const result = run("INSERT INTO users(email,username,display_name,password_hash) VALUES(?,?,?,?)", email, username, displayName, bcrypt.hashSync(password, 12));
     const userId = Number(result.lastInsertRowid);
-    req.session.regenerate((error) => {
+    establishSession(req, userId, (error, csrfToken) => {
       if (error) return res.status(500).json({ error: "Unable to start a secure session." });
-      req.session.userId = userId;
-      req.session.csrfToken = crypto.randomBytes(24).toString("hex");
       notify(userId, "Welcome to TradeGuard", "Your account is ready. Complete your profile or explore current marketplace listings.");
-      res.status(201).json({ user: publicUser(one("SELECT * FROM users WHERE id=?", userId)), csrfToken: req.session.csrfToken });
+      res.status(201).json({ user: publicUser(one("SELECT * FROM users WHERE id=?", userId)), csrfToken });
     });
   } catch (error) {
     if (String(error.message).includes("UNIQUE")) return res.status(409).json({ error: "That email or username is already registered." });
@@ -503,14 +537,12 @@ app.post("/api/auth/login", authLimiter, (req, res) => {
   if (!user || user.is_demo || user.status !== "active" || !bcrypt.compareSync(password, user.password_hash)) {
     return res.status(401).json({ error: "Email or password is incorrect." });
   }
-  req.session.regenerate((error) => {
+  establishSession(req, user.id, (error, csrfToken) => {
     if (error) return res.status(500).json({ error: "Unable to start a secure session." });
-    req.session.userId = user.id;
-    req.session.csrfToken = crypto.randomBytes(24).toString("hex");
-    res.json({ user: publicUser(user), csrfToken: req.session.csrfToken });
+    res.json({ user: publicUser(user), csrfToken });
   });
 });
-app.post("/api/auth/logout", requireAuth, (req, res) => req.session.destroy((error) => {
+app.post("/api/auth/logout", requireAuth, (req, res) => destroySession(req, (error) => {
   if (error) return res.status(500).json({ error: "Unable to sign out." });
   res.clearCookie("tradeguard.sid", { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production" });
   res.json({ ok: true });
